@@ -4,7 +4,8 @@ import { createServer, type ServerResponse } from 'node:http';
 import { copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { LocalRenderer, RenderError, Screenshotter, bubbleMaskFilter, campaignCacheKey, mediaCommand, probe, renderMailGif, scrollExpression, segmentArguments, videoEncoder } from '../src/render.js';
-import { campaignFixture, testDir } from './helpers.js';
+import { allowPrivateWebsites, campaignFixture, testDir } from './helpers.js';
+allowPrivateWebsites();
 
 async function samplePixels(file: string, points: [number, number][], output: string, prep: string, channels: number): Promise<number[]> {
   const [[x, y]] = points;

@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { campaignFixture, testDir } from './helpers.js';
+import { allowPrivateWebsites, campaignFixture, testDir } from './helpers.js';
+allowPrivateWebsites();
 import { migrateWebhooks } from '../scripts/migrate-webhooks.js';
 import { mediaCommand, videoEncoder } from '../src/render.js';
 
@@ -69,7 +70,7 @@ test('local E2E shell completes a real local render using Fake-Mux and no extern
   }); base = fake.url;
   const reservation = await server((_request, response) => { response.end('reserved'); });
   const port = new URL(reservation.url).port; await reservation.close();
-  const child = spawn('/bin/sh', ['scripts/e2e-local.sh'], { cwd: path.resolve(import.meta.dirname, '..'), env: { ...process.env,
+  const child = spawn('/bin/sh', ['scripts/e2e-local.sh'], { cwd: path.resolve(import.meta.dirname, '..'), env: { ...process.env, NODE_ENV: 'test',
     DATA_DIR: dataDir, CAMPAIGNS_DIR: campaignsDir, E2E_CAMPAIGN_DIR: campaignDir, E2E_WEBSITE_URL: `${base}/website`, E2E_PORT: port, E2E_STOP_SERVER: '1',
     MUX_BASE_URL: base, MUX_TOKEN_ID: 'fake-e2e', MUX_TOKEN_SECRET: 'fake-e2e-secret', SCREENSHOT_TIMEOUT_MS: '120000'
   }, stdio: ['ignore', 'pipe', 'pipe'] });

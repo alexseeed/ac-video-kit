@@ -58,7 +58,7 @@ WantedBy=multi-user.target
 
 ## Sicherheit
 
-Der Worker öffnet importierte Websites mit Chromium, um Screenshots aufzunehmen. Den Worker nicht im selben Netz wie interne Dienste betreiben; die Egress-Firewall so setzen, dass nur 80/443 ins Internet offen sind und keine privaten Netze erreichbar sind.
+Der Worker öffnet importierte Websites mit Chromium, um Screenshots aufzunehmen. Der Renderer lädt dabei keine privaten, lokalen oder Link-Local-Adressen (auch nicht über Redirects, iframes oder Unterressourcen); solche Seiten scheitern als nicht erreichbar. Als zweite Schicht trotzdem den Worker nicht im selben Netz wie interne Dienste betreiben und die Egress-Firewall so setzen, dass nur 80/443 ins Internet offen sind und keine privaten Netze erreichbar sind.
 
 ## Sicherung
 
