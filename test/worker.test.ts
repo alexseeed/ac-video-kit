@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, writeFile, mkdir, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { errors, type Browser } from 'playwright';
-import { campaignFixture, testDir } from './helpers.js';
+import { allowPrivateWebsites, campaignFixture, testDir } from './helpers.js';
+allowPrivateWebsites();
 import { MuxClient, Worker, type UploadSlot } from '../src/worker.js';
 import { dataDirectory, localAsset, mediaCommand, probe, RenderError, Screenshotter, Semaphore, segmentArguments, segmentFrames, videoEncoder } from '../src/render.js';
 import { createApp } from '../src/server.js';
@@ -28,6 +29,7 @@ function captureBrowser(screenshots: Screenshotter, overrides: Record<string, un
   let contextCloses = 0;
   const page = {
     async goto() { return { status: () => 200 }; },
+    url: () => 'http://capture.invalid/',
     async addStyleTag() {}, async evaluate() { return 0; },
     async waitForTimeout() {}, async waitForLoadState() {}, async screenshot() { return Buffer.alloc(0); },
     ...overrides

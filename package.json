@@ -8,7 +8,7 @@
   "bin": { "campaign": "bin/campaign", "worker": "bin/worker", "webhooks": "bin/webhooks", "mux": "bin/mux" },
   "scripts": {
     "start": "tsx src/server.ts",
-    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "test": "NODE_ENV=test tsx --test --test-concurrency=1 test/*.test.ts",
     "check": "tsc --noEmit",
     "campaign": "tsx src/cli.ts campaign",
     "worker": "tsx src/cli.ts worker",

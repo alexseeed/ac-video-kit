@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { promises as dnsPromises, type LookupAddress } from 'node:dns';
+import { isIP } from 'node:net';
 import { createReadStream } from 'node:fs';
 import { readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser } from 'playwright';
 import { type Campaign, defaultDataRoot, ensureDataDirectory, safeHttpUrl, validateCampaign } from './model.js';
+import { webhookAddressBlocked } from './server.js';
 
 const DEFAULT_DATA = process.env.DATA_ROOT_DIR || defaultDataRoot();
 const FFMPEG = ['-hide_banner', '-nostdin', '-y', '-loglevel', 'warning'];
@@ -115,10 +118,44 @@ export async function chromiumExecutable(): Promise<string | undefined> {
 }
 
 export interface ScreenshotCapture { path: string; headerPath?: string; headerHeight?: number; recordedAt?: string }
+// SSRF-Schutz: Lead-Websites sind öffentlich; der Renderer lädt nie private,
+// lokale oder Link-Local-Adressen. Tests schalten die Sperre per ALLOW_PRIVATE_WEBSITES=1 aus;
+// der Worker verweigert dann außerhalb von NODE_ENV=test den Start (assertTestExceptionAllowed).
+// Die Sperrliste kommt aus dem Webhook-Versand (server.ts), damit beide Stellen nie auseinanderlaufen.
+// shortcut: DNS-Rebinding bleibt möglich (Chromium löst selbst noch einmal auf), NAT64 64:ff9b::/96 ist nicht gesperrt; beides angehen, sobald die Bedrohungslage es verlangt.
+// shortcut: Redirect-Hops umgehen context.route, eine 302-Umleitung einer Unterressource auf privat lädt trotzdem; nur Navigationen fängt die End-URL-Prüfung. Beheben, sobald ein Fall es zeigt.
+export function privateAdresse(ip: string): boolean {
+  return isIP(ip) !== 0 && webhookAddressBlocked(ip);
+}
+
+export type WebsiteLookup = (hostname: string, options: { all: true }) => Promise<LookupAddress[]>;
+
+export async function anfrageErlaubt(url: string, lookup: WebsiteLookup = dnsPromises.lookup): Promise<boolean> {
+  if (process.env.ALLOW_PRIVATE_WEBSITES === '1') return true;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.protocol === 'data:' || parsed.protocol === 'blob:') return true;
+  if (!safeHttpUrl(url)) return false;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host)) return !privateAdresse(host);
+  const name = host.toLowerCase().replace(/\.$/, '');
+  if (name === 'localhost' || name.endsWith('.localhost') || name.endsWith('.local') || name.endsWith('.internal')) return false;
+  let adressen: LookupAddress[];
+  try { adressen = await lookup(host, { all: true }); } catch { return false; }
+  if (!Array.isArray(adressen) || adressen.length === 0) return false;
+  return !adressen.some(eintrag => privateAdresse(eintrag.address));
+}
+
+// Testmodus ist NODE_ENV=test, gesetzt von `npm test`; die Deploy-Umgebung setzt NODE_ENV nie.
+export function assertTestExceptionAllowed(): void {
+  if (process.env.ALLOW_PRIVATE_WEBSITES === '1' && process.env.NODE_ENV !== 'test')
+    throw new Error('Refusing to start with ALLOW_PRIVATE_WEBSITES=1 outside tests (NODE_ENV=test); unset it for production');
+}
+
 export class Screenshotter {
   private browser?: Promise<Browser>;
   private queue: Semaphore;
-  constructor(private dataDir: string, parallel = 3, private timeoutMs = Number(process.env.SCREENSHOT_TIMEOUT_MS ?? 45_000)) {
+  constructor(private dataDir: string, parallel = 3, private timeoutMs = Number(process.env.SCREENSHOT_TIMEOUT_MS ?? 45_000), private lookup: WebsiteLookup = dnsPromises.lookup) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new Error('SCREENSHOT_TIMEOUT_MS must be a positive timer-safe integer');
     this.dataDir = ensureDataDirectory(dataDir); this.queue = new Semaphore(parallel);
   }
@@ -128,7 +165,8 @@ export class Screenshotter {
       ensureDataDirectory(temp);
       // Playwright itself creates its profile and artifacts with os.tmpdir().
       process.env.TMPDIR = temp;
-      return await chromium.launch({ headless: true, timeout: this.timeoutMs, executablePath: await chromiumExecutable(), downloadsPath: temp, artifactsDir: temp, args: [`--disk-cache-dir=${path.join(temp, 'chromium-cache')}`], env: { ...process.env, TMPDIR: temp } });
+      const resolverRules = process.env.CHROMIUM_HOST_RESOLVER_RULES ? [`--host-resolver-rules=${process.env.CHROMIUM_HOST_RESOLVER_RULES}`] : [];
+      return await chromium.launch({ headless: true, timeout: this.timeoutMs, executablePath: await chromiumExecutable(), downloadsPath: temp, artifactsDir: temp, args: [`--disk-cache-dir=${path.join(temp, 'chromium-cache')}`, ...resolverRules], env: { ...process.env, TMPDIR: temp } });
     })();
     return this.browser;
   }
@@ -139,6 +177,25 @@ export class Screenshotter {
       const browser = await this.getBrowser();
       // Some sites answer the default HeadlessChrome user agent with an empty body.
       const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, serviceWorkers: 'block', locale: 'de-DE', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' });
+      // SSRF-Schutz: jede Anfrage des Kontexts (iframe, Ressource) gegen private Ziele
+      // prüfen, WebSockets schließen. Der Handler wirft nie; das DNS-Ergebnis gilt je Aufnahme.
+      const adressen = new Map<string, Promise<LookupAddress[]>>();
+      const cachedLookup: WebsiteLookup = (host, optionen) => {
+        if (!adressen.has(host)) adressen.set(host, this.lookup(host, optionen));
+        return adressen.get(host)!;
+      };
+      if (process.env.ALLOW_PRIVATE_WEBSITES !== '1') {
+        if (typeof context.route === 'function') {
+          await context.route('**/*', async route => {
+            let ok = false;
+            try { ok = await anfrageErlaubt(route.request().url(), cachedLookup); } catch { ok = false; }
+            await (ok ? route.continue() : route.abort('blockedbyclient')).catch(() => {});
+          });
+        }
+        if (typeof context.routeWebSocket === 'function') {
+          await context.routeWebSocket(/.*/, ws => { void ws.close().catch(() => {}); });
+        }
+      }
       const deadline = Date.now() + this.timeoutMs;
       const remaining = () => { const ms = deadline - Date.now(); if (ms <= 0) throw new RenderError('render_failed'); return ms; };
       let timer: ReturnType<typeof setTimeout>;
@@ -146,13 +203,15 @@ export class Screenshotter {
       try {
         return await Promise.race([(async () => {
         const page = await context.newPage();
-        // shortcut: kein Netzfilter im Renderer, Egress-Firewall nötig; verbessern, wenn Fremde Importe auslösen können.
+        if (!await anfrageErlaubt(url, cachedLookup)) throw new RenderError('website_unreachable');
         const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: remaining() }).catch((error: Error) => {
           // Navigation timeouts can be slow assets or CPU contention on an otherwise reachable page.
-          if (/net::ERR_(NAME_NOT_RESOLVED|CONNECTION_\w+|ADDRESS_UNREACHABLE|NETWORK_UNREACHABLE|INTERNET_DISCONNECTED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|EMPTY_RESPONSE|INVALID_RESPONSE|SSL_\w+|CERT_\w+)\b/.test(error.message)) throw new RenderError('website_unreachable');
+          if (/net::ERR_(BLOCKED_BY_CLIENT|NAME_NOT_RESOLVED|CONNECTION_\w+|ADDRESS_UNREACHABLE|NETWORK_UNREACHABLE|INTERNET_DISCONNECTED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|EMPTY_RESPONSE|INVALID_RESPONSE|SSL_\w+|CERT_\w+)\b/.test(error.message)) throw new RenderError('website_unreachable');
           throw new RenderError('render_failed');
         });
         if (!response || response.status() >= 400) throw new RenderError('website_unreachable');
+        // Redirect-Hops laufen an context.route vorbei; die geladene End-URL wird nie aufgenommen.
+        if (!await anfrageErlaubt(page.url(), cachedLookup)) throw new RenderError('website_unreachable');
         // Hanging trackers or huge images delay the load event for tens of seconds; capture anyway after a short grace period.
         // shortcut: images still loading after this wait are missing from the capture; adjust the limit when samples show it.
         try { await page.waitForLoadState('load', { timeout: Math.min(15_000, this.timeoutMs * 0.4, remaining()) }); } catch { remaining(); }

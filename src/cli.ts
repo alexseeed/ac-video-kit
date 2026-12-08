@@ -2,7 +2,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import { ensureDataDirectory } from './model.js';
-import { dataDirectory, loadCampaign, mediaCommand, renderCampaign } from './render.js';
+import { assertTestExceptionAllowed, dataDirectory, loadCampaign, mediaCommand, renderCampaign } from './render.js';
 import { MuxClient, workerFromEnvironment } from './worker.js';
 
 function requiredEnv(name: string): string { const value = process.env[name]; if (!value) throw new Error(`Missing ${name}`); return value; }
@@ -37,6 +37,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     console.log(JSON.stringify(result, null, 2)); return;
   }
   if (group === 'campaign' && action === 'render-test' && directory) {
+    assertTestExceptionAllowed();
     const websiteIndex = args.indexOf('--website'), website = websiteIndex >= 0 ? args[websiteIndex + 1] : undefined;
     if (!website) throw new Error('Usage: campaign render-test <dir> --website <url>');
     const screenshotIndex = args.indexOf('--screenshot'), screenshot = screenshotIndex >= 0 ? args[screenshotIndex + 1] : undefined;

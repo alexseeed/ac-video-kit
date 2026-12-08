@@ -3,7 +3,7 @@ import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { assertDeploySecret, type Campaign, ensureDataDirectory, randomId } from './model.js';
-import { dataDirectory, loadCampaign, LocalRenderer, RenderError, renderMailGif, Semaphore, videoEncoder, type RenderResult } from './render.js';
+import { assertTestExceptionAllowed, dataDirectory, loadCampaign, LocalRenderer, RenderError, renderMailGif, Semaphore, videoEncoder, type RenderResult } from './render.js';
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 interface MuxAsset { id: string; status: string; duration?: number; passthrough?: string; playback_ids?: { id: string; policy: string }[]; static_renditions?: { files?: { name?: string; ext?: string; resolution?: string; status?: string }[] } }
@@ -316,6 +316,7 @@ export class Worker {
 }
 
 export async function workerFromEnvironment(): Promise<Worker> {
+  assertTestExceptionAllowed();
   videoEncoder();
   const dataDir = await dataDirectory();
   const required = (name: string) => { const value = process.env[name]; if (!value) throw new Error(`Missing ${name}`); return value; };
